@@ -29,6 +29,8 @@ jobs:
           go-version-file: "go.mod"
           check-latest: true
 
-      - uses: "golangci/golangci-lint-action@v6.5.2"
+      - uses: "golangci/golangci-lint-action@v8"
         with:
-          skip-pkg-cache: true
+          version: v2.4.0
+          # Build with setup-go's module toolchain, rather than an older release binary.
+          install-mode: goinstall

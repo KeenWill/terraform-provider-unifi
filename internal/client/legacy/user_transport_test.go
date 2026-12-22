@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -119,5 +120,122 @@ func TestConfiguredIdentityIsScopedAndUnambiguous(t *testing.T) {
 	fixture.err = errors.New("unauthorized")
 	if _, err := ConfiguredUserByMAC(context.Background(), fixture, "site-a", "02:00:00:00:00:aa"); !errors.Is(err, fixture.err) {
 		t.Fatal("lost auth error")
+	}
+}
+
+func TestFingerprintDeleteAcknowledgement(t *testing.T) {
+	for _, payload := range []string{"", "null"} {
+		t.Run("body="+payload, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodDelete {
+					t.Errorf("method = %s", r.Method)
+				}
+				_, _ = w.Write([]byte(payload))
+			}))
+			defer server.Close()
+			client := &http.Client{Transport: &UserCompatibilityTransport{Next: server.Client().Transport}}
+			request, err := http.NewRequestWithContext(context.Background(), http.MethodDelete, server.URL+"/v2/api/site/default/station/02:00:00:00:00:11/fingerprint_override", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != payload {
+				t.Fatalf("acknowledgement changed: %q", body)
+			}
+		})
+	}
+}
+
+func TestFingerprintAcknowledgementDoesNotHideErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, path, body string
+		status                   int
+		wantError                bool
+	}{
+		{"malformed delete", http.MethodDelete, "/v2/api/site/default/station/mac/fingerprint_override", "{", 200, true},
+		{"empty update", http.MethodPut, "/v2/api/site/default/station/mac/fingerprint_override", "", 200, true},
+		{"empty user read", http.MethodGet, "/api/s/default/rest/user", "", 200, true},
+		{"unauthorized", http.MethodDelete, "/v2/api/site/default/station/mac/fingerprint_override", "denied", 401, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			client := &http.Client{Transport: &UserCompatibilityTransport{Next: server.Client().Transport}}
+			req, err := http.NewRequestWithContext(context.Background(), tc.method, server.URL+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := client.Do(req)
+			if tc.wantError {
+				if err == nil {
+					resp.Body.Close()
+					t.Fatal("accepted malformed object response")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != tc.status || string(body) != tc.body {
+				t.Fatal("lost controller error")
+			}
+		})
+	}
+}
+
+// Exercise the SDK that consumes the adapter, including its error handler.
+func TestSDKFingerprintClear(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		wantError  bool
+	}{
+		{"empty", "", 200, false},
+		{"null", "null", 200, false},
+		{"malformed", "{", 200, true},
+		{"unauthorized", "{}", 401, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/" {
+					return
+				}
+				if r.Method != http.MethodDelete || !strings.HasSuffix(r.URL.Path, "/fingerprint_override") {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			client, err := unifi.NewBareClient(&unifi.ClientConfig{
+				URL: server.URL, APIKey: "synthetic",
+				HttpRoundTripperProvider: func() http.RoundTripper {
+					return &UserCompatibilityTransport{Next: server.Client().Transport}
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = client.OverrideUserFingerprint(context.Background(), "default", "02:00:00:00:00:11", 0)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("clear error = %v, wantError = %t", err, tc.wantError)
+			}
+		})
 	}
 }

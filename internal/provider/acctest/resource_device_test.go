@@ -192,18 +192,23 @@ func TestAccDevice_empty(t *testing.T) {
 }
 
 func TestAccDevice_switch_basic(t *testing.T) {
-	// t.Skip("FIXME")
 	resourceName := "unifi_device.test"
 	site := "default"
+	var initialName string
 
 	device, unallocateDevice := allocateDevice(t)
 	defer unallocateDevice()
 
-	importStateVerifyIgnore := []string{"allow_adoption", "forget_on_destroy", "name"}
+	importStateVerifyIgnore := []string{"allow_adoption", "forget_on_destroy"}
 
 	AcceptanceTest(t, AcceptanceTestCase{
 		PreCheck: func() {
 			preCheckDeviceExists(t, site, device.MAC)
+			current, err := testClient.GetDeviceByMAC(context.Background(), site, device.MAC)
+			if err != nil {
+				t.Fatal(err)
+			}
+			initialName = current.Name
 		},
 		CheckDestroy: testAccCheckDeviceDestroy,
 		Steps: []resource.TestStep{
@@ -213,7 +218,9 @@ func TestAccDevice_switch_basic(t *testing.T) {
 					testAccCheckDeviceExists(resourceName),
 					resource.TestCheckResourceAttr(resourceName, "site", site),
 					resource.TestCheckResourceAttr(resourceName, "mac", device.MAC),
-					resource.TestCheckResourceAttr(resourceName, "name", ""),
+					func(s *terraform.State) error {
+						return resource.TestCheckResourceAttr(resourceName, "name", initialName)(s)
+					},
 				),
 			},
 
@@ -258,7 +265,7 @@ func TestAccDevice_switch_portOverrides(t *testing.T) {
 	device, unallocateDevice := allocateDevice(t)
 	defer unallocateDevice()
 
-	importStateVerifyIgnore := []string{"allow_adoption", "forget_on_destroy", "name"}
+	importStateVerifyIgnore := []string{"allow_adoption", "forget_on_destroy"}
 
 	AcceptanceTest(t, AcceptanceTestCase{
 		PreCheck: func() {
@@ -275,16 +282,15 @@ func TestAccDevice_switch_portOverrides(t *testing.T) {
 					// TypeSet membership assertions (order-independent): the
 					// element index reshuffles when the schema changes, so match
 					// on the nested attribute values instead of positional keys.
-					// op_mode is intentionally not asserted for port 2: the
-					// controller drops op_mode="switch" (the omitempty default), so
-					// it reads back as "" (see the DiffSuppressFunc on op_mode).
+					// Omitted controller modes read back as the switching default.
 					resource.TestCheckTypeSetElemNestedAttrs(resourceName, "port_override.*", map[string]string{
 						"number": "1",
 						"name":   "Port 1",
 					}),
 					resource.TestCheckTypeSetElemNestedAttrs(resourceName, "port_override.*", map[string]string{
-						"number": "2",
-						"name":   "Port 2",
+						"number":  "2",
+						"op_mode": "switch",
+						"name":    "Port 2",
 					}),
 					resource.TestCheckTypeSetElemNestedAttrs(resourceName, "port_override.*", map[string]string{
 						"number":   "4",
@@ -305,7 +311,7 @@ func TestAccDevice_switch_portOverrides(t *testing.T) {
 				ImportStateVerifyIgnore: importStateVerifyIgnore,
 			},
 			{
-				Config: testAccDeviceConfig(device.MAC),
+				Config: fmt.Sprintf("resource \"unifi_device\" \"test\" {\n mac = %q\n port_override = []\n}", device.MAC),
 				Check: resource.ComposeTestCheckFunc(
 					testAccCheckDeviceExists(resourceName),
 					resource.TestCheckResourceAttr(resourceName, "port_override.#", "0"),
