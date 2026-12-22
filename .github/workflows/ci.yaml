@@ -31,6 +31,6 @@ jobs:
 
       - uses: "golangci/golangci-lint-action@v8"
         with:
-          version: v2.3.3
+          version: v2.4.0
           # Build with setup-go's module toolchain, rather than an older release binary.
           install-mode: goinstall

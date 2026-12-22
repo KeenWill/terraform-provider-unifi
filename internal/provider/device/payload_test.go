@@ -354,25 +354,31 @@ func TestInitialManagementPreservesOmittedExclusionsAndHonorsExplicitClear(t *te
 // Demo controllers omit the default op_mode, including on explicitly configured ports.
 func TestOmittedSwitchModeHasStablePlan(t *testing.T) {
 	resource := ResourceDevice()
-	config := map[string]interface{}{"mac": "02:00:00:00:00:01", "site": "default",
+	portTwo := map[string]interface{}{"number": 2, "name": "Port 2", "op_mode": "switch"}
+	const mac = "02:00:00:00:00:01"
+	config := map[string]interface{}{
+		"mac": mac, "site": "default",
 		"port_override": []interface{}{
 			map[string]interface{}{"number": 1, "name": "Port 1"},
-			map[string]interface{}{"number": 2, "name": "Port 2", "op_mode": "switch"},
+			portTwo,
 			map[string]interface{}{"number": 4, "poe_mode": "pasv24"},
-		}}
+		},
+	}
 	state := schema.TestResourceDataRaw(t, resource.Schema, config)
 	state.SetId("device")
-	current := &unifi.Device{ID: "device", MAC: config["mac"].(string), Name: "Factory switch",
+	current := &unifi.Device{
+		ID: "device", MAC: mac, Name: "Factory switch",
 		PortOverrides: []unifi.DevicePortOverrides{
 			{PortIDX: 1, Name: "Port 1", Forward: "all", NATiveNetworkID: "network"},
 			{PortIDX: 2, Name: "Port 2", Forward: "all", NATiveNetworkID: "network"},
 			{PortIDX: 4, PoeMode: "pasv24", Forward: "all", NATiveNetworkID: "network"},
-		}}
+		},
+	}
 	require.False(t, resourceDeviceSetResourceData(current, state, "default").HasError())
 	difference, err := resource.Diff(context.Background(), deviceStateWithConfig(t, resource, state, config), terraform.NewResourceConfigRaw(config), nil)
 	require.NoError(t, err)
 	require.True(t, difference.Empty(), "default mode must not churn set membership: %#v", difference)
-	config["port_override"].([]interface{})[1].(map[string]interface{})["op_mode"] = "mirror"
+	portTwo["op_mode"] = "mirror"
 	difference, err = resource.Diff(context.Background(), deviceStateWithConfig(t, resource, state, config), terraform.NewResourceConfigRaw(config), nil)
 	require.NoError(t, err)
 	require.False(t, difference.Empty(), "explicit mode edits must remain visible")

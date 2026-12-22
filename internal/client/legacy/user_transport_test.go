@@ -206,8 +206,10 @@ func TestSDKFingerprintClear(t *testing.T) {
 		status     int
 		wantError  bool
 	}{
-		{"empty", "", 200, false}, {"null", "null", 200, false},
-		{"malformed", "{", 200, true}, {"unauthorized", "{}", 401, true},
+		{"empty", "", 200, false},
+		{"null", "null", 200, false},
+		{"malformed", "{", 200, true},
+		{"unauthorized", "{}", 401, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
