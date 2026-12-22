@@ -33,8 +33,9 @@ func (transport *UserCompatibilityTransport) RoundTrip(request *http.Request) (*
 	if len(payload) > maxUserResponseBytes {
 		return nil, errors.New("legacy client response exceeds size limit")
 	}
-	// Fingerprint DELETE acknowledges the clear with an empty body or JSON null.
-	// Neither is a user object; preserve it for the SDK's ordinary response handling.
+	// Preserve empty/null fingerprint DELETE responses for the SDK's ordinary
+	// response handling. These forms are covered by synthetic compatibility tests;
+	// a controller recording is still needed (see testdata/fingerprint-delete.md).
 	if request.Method == http.MethodDelete && strings.HasSuffix(request.URL.Path, "/fingerprint_override") &&
 		(len(payload) == 0 || bytes.Equal(bytes.TrimSpace(payload), []byte("null"))) {
 		response.Body = io.NopCloser(bytes.NewReader(payload))
