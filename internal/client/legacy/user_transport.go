@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 const maxUserResponseBytes = 8 << 20
@@ -31,6 +32,15 @@ func (transport *UserCompatibilityTransport) RoundTrip(request *http.Request) (*
 	}
 	if len(payload) > maxUserResponseBytes {
 		return nil, errors.New("legacy client response exceeds size limit")
+	}
+	// Fingerprint DELETE acknowledges the clear with an empty body or JSON null.
+	// Neither is a user object; preserve it for the SDK's ordinary response handling.
+	if request.Method == http.MethodDelete && strings.HasSuffix(request.URL.Path, "/fingerprint_override") &&
+		(len(bytes.TrimSpace(payload)) == 0 || bytes.Equal(bytes.TrimSpace(payload), []byte("null"))) {
+		response.Body = io.NopCloser(bytes.NewReader(payload))
+		response.ContentLength = int64(len(payload))
+		response.Header.Set("Content-Length", strconv.Itoa(len(payload)))
+		return response, nil
 	}
 	normalized, err := normalizeUserResponse(payload)
 	if err != nil {

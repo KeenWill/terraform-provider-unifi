@@ -979,6 +979,11 @@ func toPortOverride(data map[string]interface{}) (unifi.DevicePortOverrides, err
 }
 
 func fromPortOverride(po unifi.DevicePortOverrides) map[string]interface{} {
+	// Controllers omit the ordinary switching mode. Canonicalize before TypeSet
+	// hashing: leaf diff suppression cannot reconcile different element hashes.
+	if po.OpMode == "" {
+		po.OpMode = "switch"
+	}
 	return map[string]interface{}{
 		"number":          po.PortIDX,
 		"name":            po.Name,
