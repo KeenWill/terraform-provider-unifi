@@ -35,9 +35,13 @@ def verify_acceptance_output(output):
         if event.get("Action") == "pass" and event.get("Test", "").startswith("TestAcc"):
             passed.add(event["Test"])
     if skipped:
-        raise RuntimeError("acceptance selection skipped required tests: " + ", ".join(sorted(skipped)))
+        raise RuntimeError(
+            "acceptance selection skipped required tests: " + ", ".join(sorted(skipped))
+        )
     if not passed:
-        raise RuntimeError("acceptance command passed no TestAcc tests; use go test -json and a matching selector")
+        raise RuntimeError(
+            "acceptance command passed no TestAcc tests; use go test -json and a matching selector"
+        )
     return sorted(passed)
 
 
@@ -53,9 +57,12 @@ def guest(ssh, command, **kwargs):
 
 def wait_ready(endpoint, auth, expected, process, timeout):
     import http.cookiejar
+
     opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
         urllib.request.HTTPSHandler(context=ssl._create_unverified_context()),
-        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+    )
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process.poll() is not None:
@@ -65,11 +72,16 @@ def wait_ready(endpoint, auth, expected, process, timeout):
             if "api_key" in auth:
                 headers["X-API-KEY"] = auth["api_key"]
             else:
-                request = urllib.request.Request(endpoint + "/api/auth/login",
-                    json.dumps(auth).encode(), {"Content-Type": "application/json"})
+                request = urllib.request.Request(
+                    endpoint + "/api/auth/login",
+                    json.dumps(auth).encode(),
+                    {"Content-Type": "application/json"},
+                )
                 with opener.open(request, timeout=15):
                     pass
-            request = urllib.request.Request(endpoint + "/proxy/network/api/s/default/stat/sysinfo", headers=headers)
+            request = urllib.request.Request(
+                endpoint + "/proxy/network/api/s/default/stat/sysinfo", headers=headers
+            )
             with opener.open(request, timeout=15) as response:
                 versions = [item.get("version") for item in json.load(response)["data"]]
             if versions == [expected]:
@@ -94,27 +106,73 @@ def run(config, artifact, sha, version):
             raise ValueError("lab credential files must be owner-only")
     auth = json.loads(auth_path.read_text())
     if set(auth) not in ({"username", "password"}, {"api_key"}):
-        raise ValueError("lab authentication file must contain a local lab API key or username/password")
+        raise ValueError(
+            "lab authentication file must contain a local lab API key or username/password"
+        )
     root = Path(config["work_directory"]).resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(prefix="unifi-acceptance-", dir=root) as temporary:
         work = Path(temporary)
         disk = work / "overlay.qcow2"
-        subprocess.run([config["qemu_img"], "create", "-f", "qcow2", "-F", "qcow2",
-                        "-b", str(base), str(disk)], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(
+            [
+                config["qemu_img"],
+                "create",
+                "-f",
+                "qcow2",
+                "-F",
+                "qcow2",
+                "-b",
+                str(base),
+                str(disk),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
         ssh_port, api_port = free_port(), free_port()
         while ssh_port == api_port:
             api_port = free_port()
         endpoint = f"https://127.0.0.1:{api_port}"
-        ssh = ["ssh", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
-               "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + str(work / "hosts"),
-               "-o", "ConnectTimeout=5", "-p", str(ssh_port), "lab@127.0.0.1"]
-        command = [config["qemu"], "-name", "unifi-acceptance", "-machine", "q35,accel=tcg",
-                   "-cpu", "max", "-smp", "4", "-m", "4096", "-display", "none",
-                   "-serial", "file:" + str(work / "serial.log"),
-                   "-drive", f"file={disk},format=qcow2,if=virtio",
-                   "-nic", "user,model=virtio-net-pci,restrict=on,"
-                   f"hostfwd=tcp:127.0.0.1:{ssh_port}-:22,hostfwd=tcp:127.0.0.1:{api_port}-:11443"]
+        ssh = [
+            "ssh",
+            "-i",
+            str(key),
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            "UserKnownHostsFile=" + str(work / "hosts"),
+            "-o",
+            "ConnectTimeout=5",
+            "-p",
+            str(ssh_port),
+            "lab@127.0.0.1",
+        ]
+        command = [
+            config["qemu"],
+            "-name",
+            "unifi-acceptance",
+            "-machine",
+            "q35,accel=tcg",
+            "-cpu",
+            "max",
+            "-smp",
+            "4",
+            "-m",
+            "4096",
+            "-display",
+            "none",
+            "-serial",
+            "file:" + str(work / "serial.log"),
+            "-drive",
+            f"file={disk},format=qcow2,if=virtio",
+            "-nic",
+            "user,model=virtio-net-pci,restrict=on,"
+            f"hostfwd=tcp:127.0.0.1:{ssh_port}-:22,hostfwd=tcp:127.0.0.1:{api_port}-:11443",
+        ]
         with (work / "qemu.log").open("w") as log:
             process = subprocess.Popen(command, stdout=log, stderr=log)
             try:
@@ -127,26 +185,60 @@ def run(config, artifact, sha, version):
                         if process.poll() is not None or time.monotonic() >= deadline:
                             raise RuntimeError("disposable VM SSH startup failed")
                         time.sleep(3)
-                subprocess.run(["scp", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
-                                "-o", "UserKnownHostsFile=" + str(work / "hosts"), "-P", str(ssh_port),
-                                str(artifact), "lab@127.0.0.1:/home/lab/network.deb"],
-                               check=True, timeout=600, stdout=subprocess.DEVNULL)
+                subprocess.run(
+                    [
+                        "scp",
+                        "-i",
+                        str(key),
+                        "-o",
+                        "IdentitiesOnly=yes",
+                        "-o",
+                        "BatchMode=yes",
+                        "-o",
+                        "UserKnownHostsFile=" + str(work / "hosts"),
+                        "-P",
+                        str(ssh_port),
+                        str(artifact),
+                        "lab@127.0.0.1:/home/lab/network.deb",
+                    ],
+                    check=True,
+                    timeout=600,
+                    stdout=subprocess.DEVNULL,
+                )
                 # These fixed commands execute only inside the owned VM. Every
                 # run gets a new overlay; installation cannot reach host cgroups.
-                guest(ssh, "sudo install -m 644 /home/lab/network.deb /tmp/network.deb && "
-                      "cd /tmp && sudo -u uosserver podman cp /tmp/network.deb uosserver:/tmp/network.deb && "
-                      "sudo -u uosserver podman exec uosserver env DEBIAN_FRONTEND=noninteractive "
-                      "dpkg -i /tmp/network.deb", stdout=log, stderr=log)
-                wait_ready(endpoint, auth, version, process, config.get("startup_timeout_seconds", 900))
+                guest(
+                    ssh,
+                    "sudo install -m 644 /home/lab/network.deb /tmp/network.deb && "
+                    "cd /tmp && sudo -u uosserver podman cp /tmp/network.deb uosserver:/tmp/network.deb && "
+                    "sudo -u uosserver podman exec uosserver env DEBIAN_FRONTEND=noninteractive "
+                    "dpkg -i /tmp/network.deb",
+                    stdout=log,
+                    stderr=log,
+                )
+                wait_ready(
+                    endpoint, auth, version, process, config.get("startup_timeout_seconds", 900)
+                )
                 manifest = work / "lab.json"
                 manifest.write_text(json.dumps({**auth, "endpoint": endpoint, "version": version}))
                 manifest.chmod(0o600)
-                env = {k: v for k, v in os.environ.items() if not k.startswith(("UNIFI_", "TF_VAR_"))}
-                env.update(TF_ACC="1", UNIFI_ACCTEST_LAB_FILE=str(manifest),
-                           TF_ACC_PROVIDER_HOST="registry.opentofu.org", TF_ACC_PROVIDER_NAMESPACE="KeenWill")
-                result = subprocess.run(config["acceptance_command"], env=env,
-                                        cwd=config["provider_directory"], capture_output=True, text=True,
-                                        timeout=config.get("acceptance_timeout_seconds", 1200))
+                env = {
+                    k: v for k, v in os.environ.items() if not k.startswith(("UNIFI_", "TF_VAR_"))
+                }
+                env.update(
+                    TF_ACC="1",
+                    UNIFI_ACCTEST_LAB_FILE=str(manifest),
+                    TF_ACC_PROVIDER_HOST="registry.opentofu.org",
+                    TF_ACC_PROVIDER_NAMESPACE="KeenWill",
+                )
+                result = subprocess.run(
+                    config["acceptance_command"],
+                    env=env,
+                    cwd=config["provider_directory"],
+                    capture_output=True,
+                    text=True,
+                    timeout=config.get("acceptance_timeout_seconds", 1200),
+                )
                 # Keep private diagnostic output, but never echo credentials or
                 # controller bodies into a notification or public job summary.
                 (root / "last-acceptance.jsonl").write_text(result.stdout)

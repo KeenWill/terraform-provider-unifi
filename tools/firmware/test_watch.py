@@ -1,9 +1,10 @@
 import json
+import signal
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import watch
 
@@ -15,24 +16,68 @@ class WatchTests(unittest.TestCase):
         self.state = Path(self.temporary.name)
         self.target = {"product": "unifi", "platform": "uos-deb13-amd64", "test": True}
         self.pointer = self.state / "unifi-uos-deb13-amd64/accepted.json"
-        self.document = {"format_version": 1, "application_version": "11.0.99",
-                         "operations": []}
+        self.document = {"format_version": 1, "application_version": "11.0.99", "operations": []}
 
     def poll(self, sha, fail_test=False, fail_notice=False, changed=False, qualification="fixture"):
-        fetched = {"artifact": "/fixture/artifact", "release": {
-            "version": "v11.0.99", "sha256_checksum": sha}}
-        current = self.document if not changed else {**self.document, "operations": [{
-            "source": "bundled-openapi", "method": "GET", "path": "/used"}]}
-        with patch("watch.pipeline.fetch", return_value=fetched), \
-                patch("watch.pipeline.extract", return_value=Path("/fixture/app")), \
-                patch("watch.surface.build", return_value=current), \
-                patch("watch.run_test", side_effect=subprocess.CalledProcessError(1, "test")
-                      if fail_test else None) as test, \
-                patch("watch.notice", side_effect=RuntimeError("notice unavailable")
-                      if fail_notice else None) as notify:
-            result = watch.poll(self.target, self.state, [{"path": "/used", "reason": "managed"}],
-                                ["isolated-runner"], ["coord", "notify"], qualification)
+        fetched = {
+            "artifact": "/fixture/artifact",
+            "release": {"version": "v11.0.99", "sha256_checksum": sha},
+        }
+        current = (
+            self.document
+            if not changed
+            else {
+                **self.document,
+                "operations": [{"source": "bundled-openapi", "method": "GET", "path": "/used"}],
+            }
+        )
+        with (
+            patch("watch.pipeline.fetch", return_value=fetched),
+            patch("watch.pipeline.extract", return_value=Path("/fixture/app")),
+            patch("watch.surface.build", return_value=current),
+            patch(
+                "watch.run_test",
+                side_effect=subprocess.CalledProcessError(1, "test") if fail_test else None,
+            ) as test,
+            patch(
+                "watch.notice",
+                side_effect=RuntimeError("notice unavailable") if fail_notice else None,
+            ) as notify,
+        ):
+            result = watch.poll(
+                self.target,
+                self.state,
+                [{"path": "/used", "reason": "managed"}],
+                ["isolated-runner"],
+                ["coord", "notify"],
+                qualification,
+            )
             return result, test.call_count, notify.call_count
+
+    def test_cancellation_kills_group_even_when_leader_exits(self):
+        for outcome in [0, subprocess.TimeoutExpired("fixture", 20)]:
+            with self.subTest(outcome=outcome):
+                process = Mock(pid=1234)
+                process.wait.side_effect = [KeyboardInterrupt(), outcome, 0]
+                with (
+                    patch("watch.subprocess.Popen", return_value=process),
+                    patch("watch.os.killpg") as kill,
+                ):
+                    with self.assertRaises(KeyboardInterrupt):
+                        watch.run_test(["fixture"], 60)
+                self.assertEqual(
+                    kill.call_args_list, [call(1234, signal.SIGTERM), call(1234, signal.SIGKILL)]
+                )
+
+    def test_cancellation_tolerates_group_disappearing_before_kill(self):
+        process = Mock(pid=1234)
+        process.wait.side_effect = [KeyboardInterrupt(), 0, 0]
+        with (
+            patch("watch.subprocess.Popen", return_value=process),
+            patch("watch.os.killpg", side_effect=[None, ProcessLookupError()]),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                watch.run_test(["fixture"], 60)
 
     def test_failed_acceptance_does_not_advance_successful_baseline(self):
         self.poll("a" * 64)
@@ -59,10 +104,18 @@ class WatchTests(unittest.TestCase):
         self.assertEqual((0, 0), (tested, notified))
 
     def test_missing_runner_fails_closed(self):
-        with patch("watch.pipeline.fetch", return_value={"artifact": "/fixture", "release": {
-                "version": "v11", "sha256_checksum": "a" * 64}}), \
-                patch("watch.pipeline.extract", return_value=Path("/fixture/app")), \
-                patch("watch.surface.build", return_value=self.document), patch("watch.notice"):
+        with (
+            patch(
+                "watch.pipeline.fetch",
+                return_value={
+                    "artifact": "/fixture",
+                    "release": {"version": "v11", "sha256_checksum": "a" * 64},
+                },
+            ),
+            patch("watch.pipeline.extract", return_value=Path("/fixture/app")),
+            patch("watch.surface.build", return_value=self.document),
+            patch("watch.notice"),
+        ):
             with self.assertRaisesRegex(ValueError, "requires an isolated"):
                 watch.poll(self.target, self.state, [], [], ["coord", "notify"])
         self.assertFalse(self.pointer.exists())
@@ -70,10 +123,16 @@ class WatchTests(unittest.TestCase):
     def test_shutdown_never_starts_a_subsequent_target(self):
         used = self.state / "used.json"
         used.write_text("[]")
-        config = {"state_directory": str(self.state), "used_api_file": str(used),
-                  "notify_command": ["coord", "notify"], "targets": [self.target, self.target]}
-        with patch("watch.subprocess.check_output", side_effect=["revision", ""]), \
-                patch("watch.poll", side_effect=watch.ShutdownRequested("stopping")) as poll:
+        config = {
+            "state_directory": str(self.state),
+            "used_api_file": str(used),
+            "notify_command": ["coord", "notify"],
+            "targets": [self.target, self.target],
+        }
+        with (
+            patch("watch.subprocess.check_output", side_effect=["revision", ""]),
+            patch("watch.poll", side_effect=watch.ShutdownRequested("stopping")) as poll,
+        ):
             with self.assertRaises(watch.ShutdownRequested):
                 watch.run(config)
             self.assertEqual(poll.call_count, 1)

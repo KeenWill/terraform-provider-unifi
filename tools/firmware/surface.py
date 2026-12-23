@@ -18,11 +18,27 @@ VERBS = {"get", "put", "post", "delete", "patch", "head", "options"}
 
 def factual(value, names=False, literal=False):
     if isinstance(value, dict):
-        named_maps = {"properties", "patternProperties", "$defs", "definitions", "schemas", "headers", "encoding", "links"}
-        return {k: factual(v, names=k in named_maps and not names,
-                           literal=literal or (not names and k in {"default", "const", "enum"}))
-                for k, v in sorted(value.items())
-                if names or literal or k not in {"description", "summary", "example", "examples", "externalDocs"}}
+        named_maps = {
+            "properties",
+            "patternProperties",
+            "$defs",
+            "definitions",
+            "schemas",
+            "headers",
+            "encoding",
+            "links",
+        }
+        return {
+            k: factual(
+                v,
+                names=k in named_maps and not names,
+                literal=literal or (not names and k in {"default", "const", "enum"}),
+            )
+            for k, v in sorted(value.items())
+            if names
+            or literal
+            or k not in {"description", "summary", "example", "examples", "externalDocs"}
+        }
     if isinstance(value, list):
         return [factual(v, literal=literal) for v in value]
     return value
@@ -30,8 +46,12 @@ def factual(value, names=False, literal=False):
 
 def public_surface(spec):
 
-    def resolve(value, seen=frozenset()):
+    def resolve(value, seen=frozenset(), names=False, literal=False):
+        if literal:
+            return value
         if isinstance(value, dict):
+            if names:
+                return {k: resolve(v, seen) for k, v in value.items()}
             ref = value.get("$ref")
             if ref:
                 if not isinstance(ref, str) or not ref.startswith("#/components/"):
@@ -47,9 +67,43 @@ def public_surface(spec):
                 resolved = resolve(factual(target), seen | {ref})
                 siblings = {k: v for k, v in value.items() if k != "$ref"}
                 if siblings:
-                    return {"resolvedReference": resolved, "referenceSiblings": resolve(siblings, seen)}
+                    return {
+                        "resolvedReference": resolved,
+                        "referenceSiblings": resolve(siblings, seen),
+                    }
                 return resolved
-            return {k: resolve(v, seen) for k, v in value.items()}
+            named_maps = {
+                "properties",
+                "patternProperties",
+                "$defs",
+                "definitions",
+                "schemas",
+                "headers",
+                "encoding",
+                "links",
+                "content",
+                "responses",
+            }
+            literal_fields = {
+                "default",
+                "const",
+                "enum",
+                "example",
+                "examples",
+                "value",
+                "mapping",
+                "xml",
+                "externalDocs",
+            }
+            return {
+                k: resolve(
+                    v,
+                    seen,
+                    names=k in named_maps,
+                    literal=k in literal_fields or k.startswith("x-"),
+                )
+                for k, v in value.items()
+            }
         if isinstance(value, list):
             return [resolve(v, seen) for v in value]
         return value
@@ -65,14 +119,23 @@ def public_surface(spec):
                 for name in requirement:
                     pointer = name.replace("~", "~0").replace("/", "~1")
                     schemes[name] = resolve({"$ref": "#/components/securitySchemes/" + pointer})
-            result.append({"path": "/integration" + path, "method": method.upper(),
-                           "source": "bundled-openapi", "schema_completeness": "documented",
-                           "security": {"requirements": security, "schemes": schemes},
-                           "servers": factual(operation.get("servers", entry.get("servers", spec.get("servers", [])))),
-                           "request": resolve(factual(operation.get("requestBody", {}))),
-                           "parameters": resolve(factual(entry.get("parameters", []) +
-                                                         operation.get("parameters", []))),
-                           "responses": resolve(factual(operation.get("responses", {})))})
+            result.append(
+                {
+                    "path": "/integration" + path,
+                    "method": method.upper(),
+                    "source": "bundled-openapi",
+                    "schema_completeness": "documented",
+                    "security": {"requirements": security, "schemes": schemes},
+                    "servers": factual(
+                        operation.get("servers", entry.get("servers", spec.get("servers", [])))
+                    ),
+                    "request": resolve(factual(operation.get("requestBody", {}))),
+                    "parameters": resolve(
+                        factual(entry.get("parameters", []) + operation.get("parameters", []))
+                    ),
+                    "responses": resolve(factual(operation.get("responses", {})), names=True),
+                }
+            )
     return result
 
 
@@ -84,7 +147,7 @@ def signature_type(signature, start):
     if end >= len(signature):
         raise ValueError("truncated Java signature")
     if signature[end] in "ZBCSIJFDV":
-        return signature[start:end + 1], end + 1
+        return signature[start : end + 1], end + 1
     if signature[end] not in "LT":
         raise ValueError("unsupported Java signature")
     depth = 0
@@ -97,7 +160,7 @@ def signature_type(signature, start):
             if depth < 0:
                 raise ValueError("unbalanced Java signature")
         elif char == ";" and depth == 0:
-            return signature[start:index + 1], index + 1
+            return signature[start : index + 1], index + 1
     raise ValueError("unterminated Java signature")
 
 
@@ -119,9 +182,9 @@ def immediate_generic(signature):
     if not signature or "<" not in signature:
         return None
     start = signature.index("<") + 1
-    if signature[start:start + 1] == "+":
+    if signature[start : start + 1] == "+":
         start += 1
-    if signature[start:start + 1] in {"", "*", "-", "T"}:
+    if signature[start : start + 1] in {"", "*", "-", "T"}:
         return None
     raw, _ = signature_type(signature, start)
     return re.sub(r"<.*>", "", raw), raw
@@ -185,9 +248,11 @@ def private_surface(archive):
                 references(member.get("descriptor"))
                 references(member.get("signature"))
                 references(member.get("annotations", []))
-        result = {"reachable_class_count": len(hashes),
-                  "sha256": hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest(),
-                  "scope": "conservative transitive application-model bytecode"}
+        result = {
+            "reachable_class_count": len(hashes),
+            "sha256": hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest(),
+            "scope": "conservative transitive application-model bytecode",
+        }
         evidence_cache[key] = result
         return result
 
@@ -195,24 +260,48 @@ def private_surface(archive):
         return {x["type"].rsplit("/", 1)[-1].rstrip(";"): x["values"] for x in items}
 
     def schema(descriptor, signature=None, seen=frozenset()):
-        primitives = {"Z": "boolean", "B": "integer", "C": "string", "S": "integer",
-                      "I": "integer", "J": "integer", "D": "number", "F": "number",
-                      "Ljava/lang/String;": "string", "Ljava/lang/Boolean;": "boolean",
-                      "Ljava/lang/Integer;": "integer", "Ljava/lang/Long;": "integer",
-                      "Ljava/lang/Double;": "number", "Ljava/util/UUID;": "string"}
+        primitives = {
+            "Z": "boolean",
+            "B": "integer",
+            "C": "string",
+            "S": "integer",
+            "I": "integer",
+            "J": "integer",
+            "D": "number",
+            "F": "number",
+            "Ljava/lang/String;": "string",
+            "Ljava/lang/Boolean;": "boolean",
+            "Ljava/lang/Integer;": "integer",
+            "Ljava/lang/Long;": "integer",
+            "Ljava/lang/Double;": "number",
+            "Ljava/util/UUID;": "string",
+        }
         if descriptor in primitives:
             return {"type": primitives[descriptor]}
         if descriptor == "V":
             return {"type": "null"}
         if descriptor.startswith("["):
-            return {"type": "array", "items": schema(descriptor[1:], signature[1:] if signature and signature.startswith("[") else None, seen=seen)}
+            return {
+                "type": "array",
+                "items": schema(
+                    descriptor[1:],
+                    signature[1:] if signature and signature.startswith("[") else None,
+                    seen=seen,
+                ),
+            }
         if descriptor in {"Ljava/util/List;", "Ljava/util/Set;", "Ljava/util/Collection;"}:
             inner = immediate_generic(signature)
-            return {"type": "array", "items": schema(inner[0], inner[1], seen=seen) if inner else
-                    {"unknown": "generic element type"}}
+            return {
+                "type": "array",
+                "items": schema(inner[0], inner[1], seen=seen)
+                if inner
+                else {"unknown": "generic element type"},
+            }
         if descriptor in {"Lorg/springframework/http/ResponseEntity;", "Ljava/util/Optional;"}:
             inner = immediate_generic(signature)
-            return schema(inner[0], inner[1], seen=seen) if inner else {"unknown": "generic wrapper"}
+            return (
+                schema(inner[0], inner[1], seen=seen) if inner else {"unknown": "generic wrapper"}
+            )
         if not descriptor.startswith("L"):
             return {"unknown": "unresolved descriptor"}
         name = descriptor[1:-1]
@@ -244,10 +333,19 @@ def private_surface(archive):
             properties = {**inherited.get("properties", {}), **properties}
             required.extend(inherited.get("required", []))
         if not properties:
-            return {"unknown": "no explicit serialized fields", "class_sha256": cls["class_sha256"], "superclass": inherited}
-        return {"type": "object", "properties": dict(sorted(properties.items())),
-                "required": sorted(set(required)), "partial": True,
-                "class_sha256": cls["class_sha256"], "superclass": inherited}
+            return {
+                "unknown": "no explicit serialized fields",
+                "class_sha256": cls["class_sha256"],
+                "superclass": inherited,
+            }
+        return {
+            "type": "object",
+            "properties": dict(sorted(properties.items())),
+            "required": sorted(set(required)),
+            "partial": True,
+            "class_sha256": cls["class_sha256"],
+            "superclass": inherited,
+        }
 
     routes = []
     for info in archive.infolist():
@@ -273,7 +371,9 @@ def private_surface(archive):
                 if "RequestBody" in annotations_by_name(annotations):
                     if i >= len(types) - 1:
                         raise ValueError("request-body parameter does not match descriptor")
-                    requests.append(schema(types[i], generic_parameters[i] if generic_parameters else None))
+                    requests.append(
+                        schema(types[i], generic_parameters[i] if generic_parameters else None)
+                    )
             response_signature = (member.get("signature", "").split(")", 1) + [""])[1]
             response = schema(types[-1], response_signature)
             for prefixes, parent_verbs in bases:
@@ -283,17 +383,29 @@ def private_surface(archive):
                         for suffix in paths:
                             path = "/" + "/".join(x.strip("/") for x in [prefix, suffix] if x)
                             for verb in verbs:
-                                routes.append({"path": path, "method": verb,
-                                               "source": "spring-annotation",
-                                               "schema_completeness": "partial",
-                                               "handler_class_sha256": cls["class_sha256"],
-                                               "spring_contract": {"class_annotations": factual(cls["annotations"]),
-                                                                   "method_annotations": factual(member["annotations"]),
-                                                                   "parameter_annotations": factual(member["parameters"])},
-                                               "jvm_contract": {"descriptor": member["descriptor"], "signature": member.get("signature")},
-                                               "model_evidence": model_evidence(member["descriptor"], member.get("signature")),
-                                               "request": requests,
-                                               "responses": response})
+                                routes.append(
+                                    {
+                                        "path": path,
+                                        "method": verb,
+                                        "source": "spring-annotation",
+                                        "schema_completeness": "partial",
+                                        "handler_class_sha256": cls["class_sha256"],
+                                        "spring_contract": {
+                                            "class_annotations": factual(cls["annotations"]),
+                                            "method_annotations": factual(member["annotations"]),
+                                            "parameter_annotations": factual(member["parameters"]),
+                                        },
+                                        "jvm_contract": {
+                                            "descriptor": member["descriptor"],
+                                            "signature": member.get("signature"),
+                                        },
+                                        "model_evidence": model_evidence(
+                                            member["descriptor"], member.get("signature")
+                                        ),
+                                        "request": requests,
+                                        "responses": response,
+                                    }
+                                )
     # Servlet mounting prefixes are deliberately not inferred from class names.
     return sorted(routes, key=lambda x: (x["path"], x["method"], json.dumps(x, sort_keys=True)))
 
@@ -324,17 +436,29 @@ def build(app_root):
         known = json.loads(observation_file.read_text())
         for evidence in known["evidence"]:
             file = app_root / evidence["file"]
-            if not file.resolve().is_relative_to(app_root.resolve()) or \
-                    hashlib.sha256(file.read_bytes()).hexdigest() != evidence["sha256"]:
-                raise ValueError("UI observation checksum changed; remap before claiming its schema")
+            if (
+                not file.resolve().is_relative_to(app_root.resolve())
+                or hashlib.sha256(file.read_bytes()).hexdigest() != evidence["sha256"]
+            ):
+                raise ValueError(
+                    "UI observation checksum changed; remap before claiming its schema"
+                )
         observations = known["operations"]
-    return {"format_version": 1, "application_version": spec["info"]["version"],
-            "provenance": {"ace_sha256": hashlib.sha256(jar_path.read_bytes()).hexdigest()
-                           if jar_path.is_file() else None,
-                           "openapi_sha256": hashlib.sha256(spec_path.read_bytes()).hexdigest()},
-            "limitations": ["Private annotation paths may require a servlet mounting prefix.",
-                            "Private schemas omit custom serialization and validation.",
-                            "Dynamic legacy REST dispatch and UI-only fields need separate observations.",
-                            "Native console builds without ace.jar have no Java annotation map.",
-                            "No vendor bytecode was executed. No mutation safety is implied."],
-            "operations": public_surface(spec) + private + observations}
+    return {
+        "format_version": 1,
+        "application_version": spec["info"]["version"],
+        "provenance": {
+            "ace_sha256": hashlib.sha256(jar_path.read_bytes()).hexdigest()
+            if jar_path.is_file()
+            else None,
+            "openapi_sha256": hashlib.sha256(spec_path.read_bytes()).hexdigest(),
+        },
+        "limitations": [
+            "Private annotation paths may require a servlet mounting prefix.",
+            "Private schemas omit custom serialization and validation.",
+            "Dynamic legacy REST dispatch and UI-only fields need separate observations.",
+            "Native console builds without ace.jar have no Java annotation map.",
+            "No vendor bytecode was executed. No mutation safety is implied.",
+        ],
+        "operations": public_surface(spec) + private + observations,
+    }
